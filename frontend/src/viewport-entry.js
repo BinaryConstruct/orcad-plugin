@@ -6,7 +6,7 @@
 // instead of shipping every export.
 import {
   BufferAttribute, BufferGeometry, Color, DirectionalLight, EdgesGeometry, GridHelper, Group, HemisphereLight,
-  LineBasicMaterial, LineSegments, Matrix4, Mesh, MeshBasicMaterial, MeshStandardMaterial, PerspectiveCamera,
+  LineBasicMaterial, LineSegments, MOUSE, Matrix4, Mesh, MeshBasicMaterial, MeshStandardMaterial, PerspectiveCamera,
   Raycaster, Scene, Sphere, SphereGeometry, Vector2, Vector3, WebGLRenderer,
 } from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
@@ -18,4 +18,5 @@ globalThis.__orcadThree = {
     Raycaster, Scene, Sphere, SphereGeometry, Vector2, Vector3, WebGLRenderer,
   },
   OrbitControls,
+  MOUSE,
 }

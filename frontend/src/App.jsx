@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { bridge } from './bridge.js'
 import { aiReducer, initialAIState } from './ai.js'
-import { activePreset, applyPreset, catalogError, catalogReady, categories, creditFor, defaults, filterGroups, groups, isDisabled, isLoaded, objectKeys, objectMatches, objectMeta, presets, qualityKeys, restoreParams, setParam, setSpec } from './catalog.js'
+import { USER_CATEGORY, activePreset, applyPreset, catalogError, catalogReady, categories, categoryCounts, creditFor, defaults, filterGroups, groups, isDisabled, isLoaded, objectKeys, objectMeta, presets, qualityKeys, rankObjects, restoreParams, setParam, setSpec, setUserObjects } from './catalog.js'
 import { loadSettings, saveSettings } from './storage.js'
-import { rememberKey, savedKeys, toggleKey } from './library.js'
+import { USER_KEY_PREFIX, rememberKey, savedKeys, toggleKey } from './library.js'
 import { decodeConfig, encodeConfig } from './share.js'
 import { savedCameras } from './camera.js'
 import { SIDEBAR_MAX, SIDEBAR_MIN, clampSidebarWidth } from './sidebar.js'
@@ -41,6 +41,7 @@ const FAVORITES = 'favorites'
 const RECENT = 'recent'
 const AUTO_RENDER_DELAY = 900
 const VIEW_BUTTONS = [['iso', 'Isometric'], ['front', 'Front'], ['right', 'Right'], ['top', 'Top']]
+const MODES = [['library', 'Library', 'library'], ['config', 'Config', 'sliders'], ['code', 'Code', 'code']]
 
 function exportName(key, params) {
   const label = objectMeta(key)?.label || key
@@ -77,9 +78,10 @@ function EnginePill({ engine, onDetails }) {
 export default function App() {
   const saved = useMemo(() => loadSettings(), [])
   const savedParams = useRef(saved.params && typeof saved.params === 'object' ? saved.params : {})
-  const [mode, setMode] = useState(saved.mode === 'code' ? 'code' : 'library')
+  const [mode, setMode] = useState(['library', 'config', 'code'].includes(saved.mode) ? saved.mode : 'library')
   const [sidebarWidth, setSidebarWidth] = useState(() => clampSidebarWidth(saved.sidebarWidth, globalThis.innerWidth))
-  const [objectKey, setObjectKey] = useState(() => (objectMeta(saved.objectKey) ? saved.objectKey : objectKeys()[0] || null))
+  const [objectKey, setObjectKey] = useState(() => (objectMeta(saved.objectKey)
+    || String(saved.objectKey || '').startsWith(USER_KEY_PREFIX) ? saved.objectKey : objectKeys()[0] || null))
   // Values are materialised per object, when its specification arrives, instead of
   // building defaults for all 350 models while the tab is opening.
   const [paramsByObject, setParamsByObject] = useState({})
@@ -87,6 +89,10 @@ export default function App() {
   const [query, setQuery] = useState('')
   const [paramQuery, setParamQuery] = useState('')
   const [category, setCategory] = useState(ALL)
+  const [chipsOpen, setChipsOpen] = useState(saved.chipsOpen === true)
+  const [userModels, setUserModels] = useState({ dir: '', loaded: false })
+  const [pendingFile, setPendingFile] = useState(null) // { name, code, sig } waiting for "replace your code?"
+  const [fitToken, setFitToken] = useState(0)
   const [favorites, setFavorites] = useState(() => savedKeys(saved.favorites, objectMeta))
   const [recent, setRecent] = useState(() => savedKeys(saved.recent, objectMeta))
   const [shareOpen, setShareOpen] = useState(false)
@@ -112,6 +118,18 @@ export default function App() {
   const [attrib, setAttrib] = useState(null) // { key, rect } of the card whose credit popover is open
   const viewport = useRef(null)
   const searchRef = useRef(null)
+  const paramSearchRef = useRef(null)
+  // The model last opened in the editor (`sig` is its key and values) and the
+  // code it produced: code still equal to that is replaced without asking.
+  const modelCode = useRef({ sig: null, code: null })
+  const pendingSource = useRef(null)
+  const codeRef = useRef(code)
+  codeRef.current = code
+  const prevMode = useRef(mode)
+  // Which model (and which editor load) each preview request was for, so the
+  // viewport frames a new model when its mesh arrives, not the old one's.
+  const previewFor = useRef({})
+  const fitRef = useRef({ fitKey: null, fitToken: 0 })
   const nextId = useRef(1)
   const latestPreview = useRef(0)
   const opsRef = useRef({})
@@ -124,16 +142,21 @@ export default function App() {
   // materialised the values.
   const ready = params !== null
   const busyOps = Object.values(ops)
-  // Favorites and recents are list modes: they keep catalog order unless the
+  // Library and Config share the library layout; Code has its own.
+  const libraryMode = mode !== 'code'
+  // Favorites and recents are list modes: they keep their own order unless the
   // user types a query, and ignore the category chips.
   const listMode = category === FAVORITES || category === RECENT
   const sourceKeys = category === FAVORITES ? favorites : category === RECENT ? recent : objectKeys()
-  const visibleObjects = sourceKeys.filter((key) => objectMatches(objectMeta(key), key, query, listMode ? ALL : category))
+  const visibleObjects = rankObjects(sourceKeys, query, listMode ? ALL : category)
   const counts = { shown: visibleObjects.length, total: objectKeys().length }
   const objectPresets = presets(objectKey)
   const visibleGroups = filterGroups(groups(objectKey), paramQuery)
   const activeName = params ? activePreset(objectKey, params) : null
-  const chips = [ALL, FAVORITES, RECENT, ...categories()]
+  const allCategories = categories()
+  const perCategory = categoryCounts(query)
+  const categoryChips = allCategories.filter((name) => chipsOpen || name === category || name === USER_CATEGORY)
+  const hasFieldErrors = Boolean(error?.fields && Object.keys(error.fields).length)
 
   // The parameters of the selected model, fetched once per object, and its values
   // seeded from the saved settings - keeping only values still valid for it.
@@ -141,6 +164,20 @@ export default function App() {
     if (!objectKey || loaded || !bridge.available) return
     bridge.send({ type: 'spec', id: `spec:${objectKey}`, key: objectKey })
   }, [objectKey, loaded, catalogTick])
+
+  // Opening a model: preview it (one click), or go straight to its parameters.
+  const selectObject = useCallback((key, configure = false) => {
+    setObjectKey(key)
+    setRecent((list) => rememberKey(list, key))
+    setAttrib(null)
+    if (configure) setMode('config')
+  }, [])
+
+  // Back in the library, the model being worked on is in view again.
+  useEffect(() => {
+    if (mode !== 'library') return
+    requestAnimationFrame(() => document.querySelector('.object-card.is-active')?.scrollIntoView({ block: 'nearest' }))
+  }, [mode])
 
   useEffect(() => {
     if (!objectKey || !loaded) return
@@ -179,9 +216,10 @@ export default function App() {
       const target = event.target
       const typing = target instanceof HTMLElement
         && (['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) || target.isContentEditable)
-      if (event.key === '/' && !typing && mode === 'library') {
+      if (event.key === '/' && !typing && libraryMode) {
         event.preventDefault()
-        searchRef.current?.focus()
+        const field = mode === 'config' ? paramSearchRef.current : searchRef.current
+        field?.focus()
         return
       }
       if (target !== searchRef.current) return
@@ -199,12 +237,12 @@ export default function App() {
         requestAnimationFrame(() => document.querySelector('.object-card.is-active')?.scrollIntoView({ block: 'nearest' }))
       } else if (event.key === 'Enter' && visibleObjects[0]) {
         event.preventDefault()
-        setObjectKey(visibleObjects[Math.max(0, visibleObjects.indexOf(objectKey))])
+        selectObject(visibleObjects[Math.max(0, visibleObjects.indexOf(objectKey))], true)
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [mode, visibleObjects, objectKey])
+  }, [mode, libraryMode, visibleObjects, objectKey, selectObject])
 
   const notify = useCallback((kind, message) => {
     const id = nextId.current++
@@ -227,7 +265,9 @@ export default function App() {
       if (msg.engine) setEngine({ state: 'ready', version: msg.engine })
       const mesh = msg.ok ? decodeMesh(msg.mesh) : null
       if (mesh) {
-        setPreview({ mesh, stats: meshStats(mesh), duration: msg.duration_ms, cached: msg.cached })
+        const fit = previewFor.current[msg.id] || fitRef.current
+        previewFor.current = {}
+        setPreview({ mesh, stats: meshStats(mesh), duration: msg.duration_ms, cached: msg.cached, ...fit })
         setError(null)
       } else {
         setError({ message: msg.ok ? 'The preview mesh could not be decoded.' : msg.error, fields: fieldErrors(msg), line: msg.line })
@@ -246,7 +286,29 @@ export default function App() {
       if (op.purpose === 'plate') notify(msg.handoff?.ok ? 'success' : 'error', msg.handoff?.message || 'Exported.')
       else notify('success', `Saved ${msg.filename}`)
     } else if (msg.type === 'spec') {
-      if (setSpec(msg.key, msg.spec)) setCatalogTick((n) => n + 1)
+      if (msg.ok === false && String(msg.key).startsWith(USER_KEY_PREFIX)) {
+        // a model of yours that was renamed or removed from the folder
+        setObjectKey((key) => (key === msg.key ? objectKeys().find((k) => !k.startsWith(USER_KEY_PREFIX)) || null : key))
+      } else if (setSpec(msg.key, msg.spec)) setCatalogTick((n) => n + 1)
+    } else if (msg.type === 'user_models') {
+      setUserObjects(msg.objects)
+      setUserModels({ dir: msg.dir || '', loaded: true })
+      const exists = (key) => Boolean(objectMeta(key))
+      setFavorites((list) => list.filter(exists))
+      setRecent((list) => list.filter(exists))
+      setObjectKey((key) => (key && !objectMeta(key) ? objectKeys()[0] || null : key))
+      setCatalogTick((n) => n + 1)
+    } else if (msg.type === 'model_source') {
+      const request = pendingSource.current
+      if (!request || request.id !== msg.id) return
+      pendingSource.current = null
+      if (!msg.ok) { notify('error', msg.error || 'Could not open the model in the editor.'); return }
+      const next = { name: msg.label, code: msg.code, sig: request.sig }
+      const current = codeRef.current
+      const untouched = !current.trim() || current === modelCode.current.code
+        || Object.values(EXAMPLES).some((example) => example.code === current)
+      if (untouched) openModelCode(next)
+      else setPendingFile(next)
     } else if (msg.type === 'ai_status') {
       dispatchAI({ type: 'status', status: msg })
     } else if (msg.type === 'ai_event') {
@@ -278,6 +340,7 @@ export default function App() {
   useEffect(() => {
     bridge.send({ type: 'hello' })
     bridge.send({ type: 'ai_status' })
+    bridge.send({ type: 'user_models', id: 'user-models' })
   }, [])
   useEffect(() => {
     if (!['connecting', 'idle', 'starting'].includes(engine.state)) return undefined
@@ -287,8 +350,8 @@ export default function App() {
 
   // ---- persistence --------------------------------------------------------
   useEffect(() => {
-    saveSettings({ mode, objectKey, params: paramsByObject, quality, format, code, autoRender, edges: view.edges, grid: view.grid, aiOpen, aiConfig: aiConfigChoice, sidebarWidth, favorites, recent, cameras })
-  }, [mode, objectKey, paramsByObject, quality, format, code, autoRender, view.edges, view.grid, aiOpen, aiConfigChoice, sidebarWidth, favorites, recent, cameras])
+    saveSettings({ mode, objectKey, params: paramsByObject, quality, format, code, autoRender, edges: view.edges, grid: view.grid, aiOpen, aiConfig: aiConfigChoice, sidebarWidth, favorites, recent, cameras, chipsOpen })
+  }, [mode, objectKey, paramsByObject, quality, format, code, autoRender, view.edges, view.grid, aiOpen, aiConfigChoice, sidebarWidth, favorites, recent, cameras, chipsOpen])
 
   // ---- resizable sidebar ---------------------------------------------------
   const dragSidebar = useCallback((event) => {
@@ -324,15 +387,16 @@ export default function App() {
   }, [sidebarWidth])
 
   // ---- rendering ------------------------------------------------------------
-  const source = useCallback(() => (mode === 'library'
+  const source = useCallback(() => (libraryMode
     ? (params ? { object: objectKey, params, name: exportName(objectKey, params) } : null)
-    : { code, name: 'openscad-model' }), [mode, objectKey, params, code])
+    : { code, name: 'openscad-model' }), [libraryMode, objectKey, params, code])
 
   const requestPreview = useCallback(() => {
     const job = source()
     if (!bridge.available || !job) return
     const id = nextId.current++
     latestPreview.current = id
+    previewFor.current[id] = { ...fitRef.current }
     setPending({ id, message: 'Rendering…' })
     // The 3D viewer is only needed once something is being rendered, so it loads
     // while OpenSCAD runs instead of holding up the page.
@@ -345,10 +409,10 @@ export default function App() {
 
   // These effects are keyed on the render inputs on purpose (not on requestPreview's identity).
   useEffect(() => {
-    if (mode !== 'library' || !params) return undefined
+    if (!libraryMode || !params) return undefined
     const timer = setTimeout(requestPreview, PREVIEW_DELAY)
     return () => clearTimeout(timer)
-  }, [mode, objectKey, params, quality])
+  }, [libraryMode, objectKey, params, quality])
 
   useEffect(() => {
     if (mode === 'code') requestPreview()
@@ -399,8 +463,32 @@ export default function App() {
   const loadExample = (key) => {
     setCode(EXAMPLES[key].code)
     setPendingExample(null)
+    setFitToken((n) => n + 1) // a different model: frame it
     setRenderTick((n) => n + 1) // render once the new code has landed
   }
+  // The selected model's source, with its current values, in the editor.
+  function openModelCode(file) {
+    modelCode.current = { sig: file.sig, code: file.code }
+    setCode(file.code)
+    setPendingFile(null)
+    setFitToken((n) => n + 1)
+    setRenderTick((n) => n + 1)
+  }
+  const requestModelCode = (force = false) => {
+    if (!objectKey || !params || !bridge.available) return
+    const sig = `${objectKey}|${JSON.stringify(params)}`
+    if (!force && modelCode.current.sig === sig) return
+    const id = nextId.current++
+    pendingSource.current = { id, sig }
+    bridge.send({ type: 'model_source', id, key: objectKey, params })
+  }
+  // Switching to Code opens the model selected in the Library or Config.
+  useEffect(() => {
+    const was = prevMode.current
+    prevMode.current = mode
+    if (mode === 'code' && was !== 'code') requestModelCode()
+  }, [mode])
+  const refreshUserModels = () => bridge.send({ type: 'user_models', id: 'user-models' })
   const chooseExample = (key) => {
     if (!key) return
     const untouched = Object.values(EXAMPLES).some((example) => example.code === code)
@@ -416,7 +504,7 @@ export default function App() {
     const id = nextId.current++
     opsRef.current[id] = { purpose: 'snapshot', message: 'Saving PNG…' }
     setOps({ ...opsRef.current })
-    const name = mode === 'library' ? exportName(objectKey, params) : 'openscad-model'
+    const name = libraryMode ? exportName(objectKey, params) : 'openscad-model'
     if (!bridge.send({ type: 'save_png', id, name, data })) {
       delete opsRef.current[id]
       setOps({ ...opsRef.current })
@@ -454,9 +542,11 @@ export default function App() {
     notify('success', `Loaded settings for ${objectMeta(key).label}.`)
   }
 
-  const renderBlocked = Boolean(error?.fields && Object.keys(error.fields).length) && mode === 'library'
-  const exportDisabled = !bridge.available || renderBlocked || (mode === 'library' && !params)
-  const fitKey = mode === 'library' ? objectKey : 'code'
+  const renderBlocked = hasFieldErrors && libraryMode
+  const exportDisabled = !bridge.available || renderBlocked || (libraryMode && !params)
+  const fitKey = libraryMode ? objectKey : 'code'
+  fitRef.current = { fitKey, fitToken }
+
   const stats = preview?.stats
   const paramLabels = Object.fromEntries((object?.parameters || []).map((p) => [p.variable, p.label]))
 
@@ -468,10 +558,14 @@ export default function App() {
           <div className="brand-text"><strong>OrcaCAD</strong><span>Parametric CAD</span></div>
         </div>
         <div className="segmented mode-switch" role="tablist" aria-label="Workspace">
-          {[['library', 'Library'], ['code', 'Code']].map(([key, label]) => (
+          {MODES.map(([key, label, icon]) => (
             <button key={key} type="button" role="tab" aria-selected={mode === key}
-              className={mode === key ? 'is-active' : ''} onClick={() => setMode(key)}>
-              <Icon name={key} size={16} /><span>{label}</span>
+              className={mode === key ? 'is-active' : ''} onClick={() => setMode(key)}
+              title={key === 'config' && object ? `Parameters of ${object.label}` : undefined}>
+              <Icon name={icon} size={16} /><span>{label}</span>
+              {key === 'config' && mode === 'library' && hasFieldErrors && (
+                <span className="tab-badge" aria-label="This model has invalid parameters" />
+              )}
             </button>
           ))}
         </div>
@@ -503,8 +597,9 @@ export default function App() {
         </div>
       </header>
 
-      <main className={`workspace workspace-${mode}`} style={mode === 'library' ? { '--side-w': `${sidebarWidth}px` } : undefined}>
-        <aside className={`panel sidebar sidebar-${mode}`} aria-label={mode === 'library' ? 'Model library' : 'Code editor'}>
+      <main className={`workspace workspace-${libraryMode ? 'library' : 'code'}`} style={libraryMode ? { '--side-w': `${sidebarWidth}px` } : undefined}>
+        <aside className={`panel sidebar sidebar-${mode}`}
+          aria-label={mode === 'library' ? 'Model library' : mode === 'config' ? 'Model parameters' : 'Code editor'}>
           {mode === 'library' ? (
             <>
               <div className="sidebar-block library">
@@ -515,14 +610,43 @@ export default function App() {
                       onChange={(e) => setQuery(e.target.value)} aria-label="Search models" />
                   </label>
                   <div className="category-chips" role="group" aria-label="Filter models by category">
-                    {chips.map((name) => (
+                    {[ALL, FAVORITES, RECENT].map((name) => (
                       <button key={name} type="button" className={`chip${category === name ? ' is-active' : ''}`}
                         aria-pressed={category === name} onClick={() => setCategory(name)}>
-                        {name === FAVORITES ? '★ Favorites' : name === RECENT ? 'Recent' : name === ALL ? 'All' : name}
+                        {name === FAVORITES ? '★ Favorites' : name === RECENT ? 'Recent' : 'All'}
+                        {name === FAVORITES && favorites.length > 0 && <span className="chip-count">{favorites.length}</span>}
                       </button>
                     ))}
+                    {categoryChips.map((name) => (
+                      <button key={name} type="button"
+                        className={`chip${category === name ? ' is-active' : ''}${perCategory[name] ? '' : ' is-empty'}${name === USER_CATEGORY ? ' chip-user' : ''}`}
+                        aria-pressed={category === name} onClick={() => setCategory(name)}>
+                        {name}<span className="chip-count">{perCategory[name] || 0}</span>
+                      </button>
+                    ))}
+                    {!allCategories.includes(USER_CATEGORY) && (
+                      <button type="button" className={`chip chip-user${category === USER_CATEGORY ? ' is-active' : ''}`}
+                        aria-pressed={category === USER_CATEGORY} onClick={() => setCategory(USER_CATEGORY)}>
+                        {USER_CATEGORY}<span className="chip-count">0</span>
+                      </button>
+                    )}
+                    <button type="button" className="chip chip-toggle" aria-expanded={chipsOpen}
+                      onClick={() => setChipsOpen((open) => !open)}
+                      title={chipsOpen ? 'Show fewer categories' : 'Show every category'}>
+                      {chipsOpen ? 'Fewer' : `${allCategories.filter((name) => name !== USER_CATEGORY).length} categories`}
+                      <Icon name="chevronDown" size={13} />
+                    </button>
                   </div>
                   <p className="result-count muted" role="status">{counts.shown} of {counts.total} models</p>
+                  {category === USER_CATEGORY && (
+                    <div className="user-models-bar">
+                      <span className="muted">Your .scad files from {userModels.dir ? <code title={userModels.dir}>…/orcad/models</code> : 'the models folder'}.</span>
+                      <button type="button" className="btn btn-ghost btn-sm" disabled={!bridge.available}
+                        onClick={() => bridge.send({ type: 'open_user_models' })}><Icon name="folder" size={14} /><span>Open folder</span></button>
+                      <button type="button" className="btn btn-ghost btn-sm" disabled={!bridge.available}
+                        onClick={refreshUserModels} title="Look for new or changed files"><Icon name="refresh" size={14} /><span>Refresh</span></button>
+                    </div>
+                  )}
                 </div>
                 <div className="object-scroll" role="group" aria-label="Models" tabIndex={0}>
                   <div className="object-list">
@@ -533,14 +657,23 @@ export default function App() {
                         <div key={key} className="object-cell">
                           <button type="button" className={`object-card${key === objectKey ? ' is-active' : ''}`}
                             aria-pressed={key === objectKey}
-                            onClick={() => { setObjectKey(key); setRecent((list) => rememberKey(list, key)); setAttrib(null) }}
-                            title={`${meta.label} - ${meta.description}`}>
+                            onClick={() => selectObject(key)}
+                            onDoubleClick={() => selectObject(key, true)}
+                            onKeyDown={(event) => {
+                              if (event.key === 'Enter') { event.preventDefault(); selectObject(key, true) }
+                            }}
+                            title={`${meta.label} - ${meta.description}\nClick to preview, double-click to configure`}>
                             <Thumb name={key} />
                             <span className="object-body">
                               <span className="object-name">{meta.short || meta.label}</span>
                               <span className="object-cat">{meta.category}</span>
                               {meta.description && <span className="object-desc">{meta.description}</span>}
                             </span>
+                          </button>
+                          <button type="button" className="object-configure"
+                            aria-label={`Configure ${meta.label}`} title={`Configure ${meta.label}`}
+                            onClick={() => selectObject(key, true)}>
+                            <Icon name="sliders" size={14} />
                           </button>
                           <button type="button" className="object-star"
                             aria-pressed={favorites.includes(key)}
@@ -568,18 +701,40 @@ export default function App() {
                     {!visibleObjects.length && (
                       <p className="muted empty-search">{!catalogReady() ? missingLibrary()
                         : category === FAVORITES && !query.trim() ? 'Star a model to keep it here.'
-                          : `No models match${query.trim() ? ` “${query.trim()}”` : ` the “${category}” category`}.`}</p>
+                          : category === USER_CATEGORY && !query.trim()
+                            ? 'No models of your own yet. Put .scad files in the models folder and press Refresh. Customizer comments like  width = 40; // [10:200]  become sliders.'
+                            : `No models match${query.trim() ? ` “${query.trim()}”` : ` the “${category}” category`}.`}</p>
                     )}
                   </div>
                 </div>
               </div>
+            </>
+          ) : mode === 'config' ? (
+            <>
               <div className="sidebar-block params">
+                <button type="button" className="config-back" onClick={() => setMode('library')}>
+                  <Icon name="chevron" size={14} /><span>Library{object?.category ? ` · ${object.category}` : ''}</span>
+                </button>
+                {!object && (
+                  <div className="config-empty">
+                    <p className="muted">Pick a model in the Library to change its parameters.</p>
+                    <button type="button" className="btn btn-sm btn-primary" onClick={() => setMode('library')}>
+                      <Icon name="library" size={14} /><span>Browse models</span>
+                    </button>
+                  </div>
+                )}
+                {object && (<>
                 <div className="section-head">
                   <div>
                     <h2>{object?.label || 'No model selected'}</h2>
                     <p className="muted">{object?.description}</p>
                   </div>
                   <div className="head-actions">
+                    <button type="button" className="btn btn-ghost btn-sm" disabled={!bridge.available || !ready}
+                      onClick={() => { modelCode.current.sig = null; setMode('code') }}
+                      title="Open this model's OpenSCAD code, with these values, in the Code tab">
+                      <Icon name="code" size={15} /><span>Code</span>
+                    </button>
                     <button type="button" className="btn btn-ghost btn-sm" onClick={() => setShareOpen((open) => !open)}
                       aria-expanded={shareOpen} title="Copy or load model settings">
                       <Icon name="copy" size={15} /><span>Share</span>
@@ -613,7 +768,7 @@ export default function App() {
                 {ready && (
                   <label className="param-search">
                     <Icon name="search" size={14} />
-                    <input type="search" placeholder="Find a parameter" value={paramQuery}
+                    <input ref={paramSearchRef} type="search" placeholder="Find a parameter (/)" value={paramQuery}
                       onChange={(e) => setParamQuery(e.target.value)} aria-label="Find a parameter" />
                   </label>
                 )}
@@ -654,8 +809,11 @@ export default function App() {
                   </details>
                 ))}
                 {ready && !visibleGroups.length && (
-                  <p className="muted empty-search">No parameters match “{paramQuery.trim()}”.</p>
+                  <p className="muted empty-search">{paramQuery.trim() ? `No parameters match “${paramQuery.trim()}”.`
+                    : object?.user ? 'This model has no Customizer parameters. Add comments such as  width = 40; // [10:200]  to the file to get sliders.'
+                      : 'This model has no parameters.'}</p>
                 )}
+                </>)}
               </div>
             </>
           ) : (
@@ -676,6 +834,17 @@ export default function App() {
                   <Icon name="play" size={15} /><span>Render</span>
                 </button>
               </div>
+              {pendingFile && (
+                <div className="confirm" role="alert">
+                  <span>Replace your code with the code of “{pendingFile.name}”?</span>
+                  <button type="button" className="btn btn-sm btn-danger" onClick={() => openModelCode(pendingFile)}>Replace</button>
+                  <button type="button" className="btn btn-sm btn-ghost" onClick={() => {
+                    // keep it, and do not ask again for the same model and values
+                    if (pendingFile.sig) modelCode.current = { ...modelCode.current, sig: pendingFile.sig }
+                    setPendingFile(null)
+                  }}>Keep mine</button>
+                </div>
+              )}
               {pendingExample && (
                 <div className="confirm" role="alert">
                   <span>Replace your code with “{EXAMPLES[pendingExample].label}”?</span>
@@ -699,7 +868,7 @@ export default function App() {
           )}
         </aside>
 
-        {mode === 'library' && (
+        {libraryMode && (
           <div className="sidebar-resizer" role="separator" aria-orientation="vertical" tabIndex={0}
             aria-label="Resize model list" title="Drag to resize"
             aria-valuenow={sidebarWidth} aria-valuemin={SIDEBAR_MIN} aria-valuemax={SIDEBAR_MAX}
@@ -708,9 +877,10 @@ export default function App() {
 
         <section className="stage" aria-label="Preview">
           {preview?.mesh ? (
-            <Viewport ref={viewport} mesh={preview.mesh} fitKey={fitKey} camera={cameras[fitKey]}
+            <Viewport ref={viewport} mesh={preview.mesh} fitKey={preview.fitKey} fitToken={preview.fitToken}
+              camera={cameras[preview.fitKey]}
               wireframe={view.wireframe} edges={view.edges} grid={view.grid} measure={view.measure}
-              onCamera={(pose) => setCameras((all) => ({ ...all, [fitKey]: pose }))}
+              onCamera={(pose) => preview.fitKey && setCameras((all) => ({ ...all, [preview.fitKey]: pose }))}
               dimmed={Boolean(error)} />
           ) : null}
           <div className="stage-toolbar glass" role="toolbar" aria-label="View">
@@ -718,7 +888,7 @@ export default function App() {
               <button key={key} type="button" className="icon-btn" title={`${label} view`} aria-label={`${label} view`}
                 onClick={() => viewport.current?.setView(key)}><Icon name={key} /></button>
             ))}
-            <button type="button" className="icon-btn" title="Fit model" aria-label="Fit model" onClick={() => viewport.current?.fit()}>
+            <button type="button" className="icon-btn" title="Fit the model in view (keeps the angle)" aria-label="Fit model" onClick={() => viewport.current?.fit()}>
               <Icon name="fit" />
             </button>
             <span className="toolbar-sep" />

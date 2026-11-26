@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { activePreset, applyPreset, catalogError, catalogReady, categories, checkValue, creditFor, defaults, filterGroups, groups, isDisabled, isLoaded, objectKeys, objectMeta, objectMatches, presetList, presetMatches, presets, qualityKeys, restoreParams, resultCounts, searchObjects, setCatalog, setParam, setSpec } from './catalog.js'
+import { USER_CATEGORY, activePreset, applyPreset, catalogError, catalogReady, categories, categoryCounts, checkValue, creditFor, defaults, filterGroups, groups, isDisabled, isLoaded, objectKeys, objectMeta, objectMatches, presetList, presetMatches, presets, qualityKeys, restoreParams, rankObjects, resultCounts, searchObjects, setCatalog, setParam, setSpec, setUserObjects } from './catalog.js'
 
 const CATALOG = JSON.parse(readFileSync(new URL('../../openscad/catalog.json', import.meta.url), 'utf8'))
 
@@ -15,6 +15,7 @@ function install(catalog = CATALOG) {
     const entry = {
       label: spec.label, short: spec.short, category: spec.category, description: spec.description,
       ...(spec.tags ? { tags: spec.tags } : {}),
+      ...(spec.presets?.length ? { keywords: spec.presets.map((preset) => preset.name) } : {}),
     }
     const library = spec.source?.startsWith('vendor/')
       ? Object.entries(catalog.libraries).find(([, entry2]) => spec.source.startsWith(`${entry2.root}/`))
@@ -267,4 +268,66 @@ test('the active preset follows the current values and clears on a manual edit',
   assert.equal(presetMatches(small, null), false)
   assert.equal(activePreset(key, defaults(key)), 'Small')
   setSpec(key, CATALOG.objects[key])
+})
+
+test('search ranks name matches first and matches whole-word starts', () => {
+  install()
+  const box = searchObjects('box')
+  assert.equal(box[0], 'box', 'the model named Box comes first')
+  const pi = searchObjects('pi')
+  assert.ok(pi.length > 0 && pi.length < 10, `"pi" matches the word Pi only (${pi.length})`)
+  assert.ok(pi.every((key) => /(^|[^a-z])pi([^a-z]|$)/i.test(`${objectMeta(key).label} ${objectMeta(key).description} ${(objectMeta(key).tags || []).join(' ')} ${(objectMeta(key).keywords || []).join(' ')}`)))
+  const rpi = searchObjects('raspberry pi')
+  assert.ok(rpi.slice(0, 2).every((key) => /raspberry/i.test(objectMeta(key).label)), 'models named for it come first')
+  assert.ok(rpi.includes('pcb_mount'), 'a preset named "Raspberry Pi size" also counts')
+})
+
+test('preset names make sizes searchable', () => {
+  install()
+  const m3 = searchObjects('m3')
+  assert.ok(m3.includes('metric_bolt') && m3.includes('metric_nut'), m3.join(', '))
+})
+
+test('rankObjects keeps list order without a query and filters by category', () => {
+  install()
+  assert.deepEqual(rankObjects(['tube', 'box', 'nope']), ['tube', 'box'])
+  const gridfinity = rankObjects(objectKeys(), '', 'Gridfinity')
+  assert.ok(gridfinity.length > 0 && gridfinity.every((key) => objectMeta(key).category === 'Gridfinity'))
+})
+
+test('categories are sorted and counted for the current search', () => {
+  install()
+  const names = categories()
+  assert.deepEqual(names, [...names].sort((a, b) => a.localeCompare(b)))
+  const all = categoryCounts('')
+  assert.equal(Object.values(all).reduce((a, b) => a + b, 0), objectKeys().length)
+  const counts = categoryCounts('gridfinity')
+  assert.ok(counts.Gridfinity > 0)
+  assert.equal(counts.Rocketry, 0)
+})
+
+test('your own models join the index under My models and can be replaced', () => {
+  install()
+  const total = objectKeys().length
+  setUserObjects({ 'my:knob': { label: 'Knob', category: USER_CATEGORY, description: 'Mine', tags: ['custom'] } })
+  assert.equal(objectKeys().length, total + 1)
+  assert.equal(categories().at(-1), USER_CATEGORY, 'My models is listed last')
+  assert.equal(searchObjects('knob')[0], 'my:knob', 'an exact name match comes first')
+  setUserObjects({})
+  assert.equal(objectKeys().length, total)
+})
+
+test('text parameters of your own models may be empty', () => {
+  assert.equal(checkValue({ type: 'text' }, ''), 'Enter text')
+  assert.equal(checkValue({ type: 'text', allow_empty: true }, ''), null)
+  assert.equal(checkValue({ type: 'number' }, 3.25), null, 'a number without a range or step is free')
+})
+
+test('vector parameters check every element', () => {
+  const size = { type: 'vector', element: 'integer', default: [40, 30, 12], min: 5, max: 200, step: 1 }
+  assert.equal(checkValue(size, [50, 30, 10]), null)
+  assert.equal(checkValue(size, [50, 30]), 'Enter 3 numbers')
+  assert.match(checkValue(size, [50, 30, 1]), /Minimum/)
+  assert.equal(checkValue(size, [50, 30, 10.5]), 'Enter a whole number')
+  assert.equal(checkValue({ type: 'vector', default: [0.5, -1] }, [0.25, 3]), null)
 })

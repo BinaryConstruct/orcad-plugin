@@ -13,16 +13,20 @@ function NumberField({ param, value, disabled, onChange, id }) {
     setError(problem)
     if (!problem && parsed !== value) onChange(parsed)
   }
+  // A model of your own may give a number no range; it then gets the box only.
+  const ranged = Number.isFinite(param.min) && Number.isFinite(param.max) && param.max > param.min
   const span = param.max - param.min
-  const pct = span > 0 ? ((value - param.min) / span) * 100 : 0
+  const pct = ranged ? ((value - param.min) / span) * 100 : 0
   return (
     <>
-      <div className="number-row">
-        <input className="slider" type="range" min={param.min} max={param.max} step={param.step} value={value}
-          disabled={disabled} aria-label={`${param.label} slider`} style={{ '--pct': `${pct}%` }}
-          onChange={(e) => commit(e.target.value)} />
+      <div className={`number-row${ranged ? '' : ' is-free'}`}>
+        {ranged && (
+          <input className="slider" type="range" min={param.min} max={param.max} step={param.step ?? 'any'} value={value}
+            disabled={disabled} aria-label={`${param.label} slider`} style={{ '--pct': `${pct}%` }}
+            onChange={(e) => commit(e.target.value)} />
+        )}
         <div className={`number-box${error ? ' has-error' : ''}`}>
-          <input id={id} type="number" inputMode="decimal" min={param.min} max={param.max} step={param.step}
+          <input id={id} type="number" inputMode="decimal" min={param.min} max={param.max} step={param.step ?? 'any'}
             value={text} disabled={disabled} aria-invalid={Boolean(error)}
             onChange={(e) => commit(e.target.value)} onBlur={() => { if (error) { setText(String(value)); setError(null) } }} />
           {param.unit && <span className="unit">{param.unit}</span>}
@@ -44,6 +48,41 @@ function TextField({ param, value, disabled, onChange, id }) {
         onChange={(e) => onChange(e.target.value)} />
       {problem && <p className="field-error" role="alert">{problem}</p>}
       {param.max_length && <p className="field-count">{count}/{param.max_length}</p>}
+    </>
+  )
+}
+
+const AXES = ['X', 'Y', 'Z', 'W']
+
+// A vector from a model of your own: one number box per element.
+function VectorField({ param, value, disabled, onChange, id }) {
+  const values = Array.isArray(value) ? value : param.default
+  const [texts, setTexts] = useState(() => values.map(String))
+  const [error, setError] = useState(null)
+  useEffect(() => { setTexts(values.map(String)); setError(null) }, [JSON.stringify(values)])
+  const element = { ...param, type: param.element || 'number', options: undefined }
+  const commit = (index, raw) => {
+    const nextTexts = texts.map((text, i) => (i === index ? raw : text))
+    setTexts(nextTexts)
+    const parsed = raw.trim() === '' ? NaN : Number(raw)
+    const problem = checkValue(element, parsed)
+    setError(problem)
+    if (!problem && parsed !== values[index]) onChange(values.map((item, i) => (i === index ? parsed : item)))
+  }
+  return (
+    <>
+      <div className="vector-row" id={id}>
+        {texts.map((text, index) => (
+          <div key={index} className={`number-box${error ? ' has-error' : ''}`}>
+            <span className="unit vector-axis">{AXES[index]}</span>
+            <input type="number" inputMode="decimal" min={param.min} max={param.max} step={param.step ?? 'any'}
+              value={text} disabled={disabled} aria-label={`${param.label} ${AXES[index]}`}
+              onChange={(e) => commit(index, e.target.value)}
+              onBlur={() => { if (error) { setTexts(values.map(String)); setError(null) } }} />
+          </div>
+        ))}
+      </div>
+      {error && <p className="field-error" role="alert">{error}</p>}
     </>
   )
 }
@@ -81,10 +120,13 @@ export function ParamField({ param, value, disabled, disabledHint, serverError, 
         </div>
       ) : options ? (
         <div className="select-wrap">
-          <select id={id} value={value} disabled={disabled} onChange={(e) => onChange(Number(e.target.value))}>
-            {options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+          <select id={id} value={options.findIndex((o) => o.value === value)} disabled={disabled}
+            onChange={(e) => onChange(options[Number(e.target.value)]?.value ?? value)}>
+            {options.map((o, index) => <option key={String(o.value)} value={index}>{o.label}</option>)}
           </select>
         </div>
+      ) : param.type === 'vector' ? (
+        <VectorField id={id} param={param} value={value} disabled={disabled} onChange={onChange} />
       ) : param.type === 'text' ? (
         <TextField id={id} param={param} value={value} disabled={disabled} onChange={onChange} />
       ) : (

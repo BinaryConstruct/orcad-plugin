@@ -265,7 +265,10 @@ def test_defines_are_separate_safe_arguments():
     assert encode_define("text", "back\\slash") == 'text="back\\\\slash"'
     # A quote in the value cannot escape the string literal and inject code.
     assert encode_define("text", '"; cube(1); x="') == 'text="\\"; cube(1); x=\\""'
-    for name, value in (("x; y", 1), ("gridx", float("inf")), ("gridx", None), ("gridx", [1]),
+    # number vectors (Customizer parameters of your own models) are allowed
+    assert encode_define("size", [40, 30.5, 12]) == "size=[40, 30.5, 12]"
+    for name, value in (("x; y", 1), ("gridx", float("inf")), ("gridx", None), ("gridx", []),
+                        ("gridx", [1, [2]]), ("gridx", [True]), ("gridx", ["1"]), ("gridx", [float("nan")]),
                         ("gridx", "x" * 2001)):
         with pytest.raises(ValueError):
             encode_define(name, value)

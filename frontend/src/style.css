@@ -143,7 +143,7 @@ html:root .sidebar-resizer:focus-visible { outline: 2px solid var(--focus); outl
 .output { grid-area: out; display: flex; flex-direction: column; }
 
 /* ------------------------------------------------------------ controls -- */
-.btn {
+html:root .btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 7px; height: 34px; padding: 0 13px;
   border-radius: var(--radius-sm); border: 1px solid var(--line-strong); background: var(--raised);
   font-weight: 600; font-size: .92rem; white-space: nowrap; transition: border-color .15s, background .15s, box-shadow .15s, transform .08s;
@@ -161,7 +161,7 @@ html:root .btn-ghost { border-color: transparent; background: transparent; color
 html:root .btn-ghost:hover:not(:disabled) { border-color: transparent; background: var(--hover); color: var(--text); }
 html:root .btn-danger { border-color: transparent; background: var(--danger); color: #fff; }
 html:root .btn-danger:hover:not(:disabled) { border-color: transparent; background: var(--danger); filter: brightness(1.1); }
-.btn-sm { height: 28px; padding: 0 10px; font-size: .85rem; }
+html:root .btn-sm { height: 28px; padding: 0 10px; font-size: .85rem; }
 
 html:root .icon-btn {
   display: inline-grid; place-items: center; width: 32px; height: 32px; border-radius: 8px; color: var(--muted);
@@ -198,7 +198,7 @@ html:root .select-wrap select option { background: var(--raised); color: var(--t
 .select-compact { width: 82px; }
 html:root .select-compact select { height: 34px; font-weight: 600; }
 
-.pill {
+html:root .pill {
   display: inline-flex; align-items: center; gap: 8px; height: 30px; padding: 0 12px; border-radius: 999px;
   font-size: .85rem; font-weight: 600; white-space: nowrap; max-width: 260px;
 }
@@ -238,6 +238,32 @@ html:root .chip {
 html:root .chip:hover { border-color: var(--line-strong); background: var(--raised-2); color: var(--text); }
 html:root .chip.is-active { border-color: transparent; background: var(--soft); color: var(--soft-text); box-shadow: 0 0 0 1px var(--accent); }
 .result-count { margin-top: 8px; font-size: .78rem; font-variant-numeric: tabular-nums; }
+.chip-count { margin-left: 5px; font-size: .68rem; font-weight: 700; opacity: .65; font-variant-numeric: tabular-nums; }
+html:root .chip.is-empty:not(.is-active) { opacity: .45; }
+html:root .chip.chip-user { border-style: dashed; }
+html:root .chip.chip-toggle { gap: 3px; border-color: transparent; background: transparent; }
+html:root .chip.chip-toggle:hover { background: var(--hover); }
+html:root .chip.chip-toggle[aria-expanded="true"] .icon { transform: rotate(180deg); }
+.user-models-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; margin-top: 8px; font-size: .78rem; }
+.user-models-bar > span { flex: 1 1 160px; min-width: 0; }
+.user-models-bar code { font-family: var(--mono); font-size: .9em; }
+
+/* Library and Config are separate tabs: the model list gets the whole sidebar,
+   which scrolls as one with the search and chips pinned on top. */
+.sidebar-library .object-scroll { max-height: none; overflow: visible; }
+.sidebar-config .config-back,
+html:root .config-back {
+  display: inline-flex; align-items: center; gap: 4px; margin: -4px 0 8px; padding: 3px 6px 3px 2px; border-radius: 6px;
+  color: var(--muted); font-size: .78rem; font-weight: 600;
+}
+html:root .config-back:hover { color: var(--accent); background: var(--hover); }
+html:root .config-back .icon { transform: rotate(90deg); }
+.config-empty { display: grid; justify-items: start; gap: 10px; padding: 12px 2px; }
+html:root .mode-switch button { position: relative; }
+.tab-badge {
+  position: absolute; top: 3px; right: 4px; width: 8px; height: 8px; border-radius: 50%;
+  background: var(--danger); box-shadow: 0 0 0 2px var(--panel);
+}
 
 .object-scroll {
   /* a little over two card rows fit: the row cut in half is the "more below" cue */
@@ -301,7 +327,8 @@ html:root .object-card.is-active {
 .boot-failure p { margin: 6px 0 12px; word-break: break-word; }
 .boot-failure p.muted { font-size: .82rem; }
 
-.section-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; margin-bottom: 8px; }
+.section-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 6px 10px; margin-bottom: 8px; }
+.section-head > div:first-child { flex: 1 1 180px; min-width: 0; }
 .section-head h2 {
   font-size: 1.2rem; font-weight: 700; letter-spacing: -.01em;
   background: var(--grad-h); -webkit-background-clip: text; background-clip: text; color: transparent;
@@ -386,6 +413,10 @@ html:root .text-input:disabled { cursor: not-allowed; }
 html:root .text-input[aria-invalid="true"] { border-color: var(--danger); }
 
 .number-row { display: flex; align-items: center; gap: 12px; }
+.number-row.is-free .number-box { flex: 1; width: auto; }
+.vector-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(72px, 1fr)); gap: 6px; }
+.vector-row .number-box { width: auto; gap: 4px; }
+.vector-axis { order: -1; font-weight: 700; }
 .number-box {
   flex: none; display: flex; align-items: center; width: 104px; height: 32px; padding: 0 10px; border-radius: var(--radius-sm);
   background: var(--field); border: 1px solid var(--line-strong);
@@ -658,6 +689,22 @@ html:root .object-star {
   opacity: .8; transition: opacity .15s, color .15s, border-color .15s;
 }
 html:root .object-star { left: 6px; right: auto; }
+.object-cell { container-type: inline-size; }
+/* Configure: bottom-right of the square preview (the cell's width is the
+   preview's height), shown on hover and always on the selected card. */
+html:root .object-configure {
+  position: absolute; right: 6px; top: calc(100cqw - 34px); display: grid; place-items: center;
+  width: 28px; height: 28px; padding: 0; cursor: pointer; border-radius: 8px;
+  border: 1px solid var(--line-strong); background: var(--raised-2); color: var(--muted);
+  opacity: 0; transition: opacity .15s, color .15s, border-color .15s, background .15s;
+}
+.object-cell:hover > .object-configure,
+html:root .object-configure:focus-visible { opacity: 1; }
+html:root .object-card.is-active ~ .object-configure {
+  opacity: 1; border-color: transparent; background: var(--grad); color: #fff; box-shadow: 0 4px 12px rgba(6, 182, 212, .35);
+}
+html:root .object-configure:hover { color: var(--accent); border-color: var(--accent); }
+html:root .object-card.is-active ~ .object-configure:hover { color: #fff; filter: brightness(1.1); }
 html:root .object-attrib:hover,
 html:root .object-attrib:focus-visible,
 html:root .object-attrib[aria-expanded="true"],
@@ -677,7 +724,7 @@ html:root .object-star[aria-pressed="true"] .icon { fill: currentColor; }
 .attrib-line { margin: 0; color: var(--muted); }
 .attrib-link { color: var(--accent); word-break: break-all; text-decoration: none; }
 .attrib-link:hover { text-decoration: underline; }
-.attrib-close { position: absolute; top: 6px; right: 6px; }
+html:root .attrib-close { position: absolute; top: 6px; right: 6px; }
 
 /* -------------------------------------------------------------- toasts -- */
 .toasts { position: fixed; right: 16px; bottom: 16px; z-index: 50; display: grid; gap: 8px; width: min(380px, calc(100vw - 32px)); pointer-events: none; }
@@ -714,7 +761,7 @@ html:root .object-star[aria-pressed="true"] .icon { fill: currentColor; }
 }
 
 @media (max-width: 1060px) {
-  .quality button { padding: 0 9px; }
+  html:root .quality button { padding: 0 9px; }
   .brand-text span { display: none; }
 }
 
@@ -730,6 +777,7 @@ html:root .object-star[aria-pressed="true"] .icon { fill: currentColor; }
   .stage { height: max(340px, 56vh); }
   .panel { overflow: visible; }
   .object-scroll { max-height: min(60vh, 620px); }
+  .sidebar-library .object-scroll { max-height: min(60vh, 620px); overflow-y: auto; }
   .library-head { position: static; }
   .sidebar-code { overflow: visible; }
   .ai-panel { flex-basis: auto; min-height: 330px; }

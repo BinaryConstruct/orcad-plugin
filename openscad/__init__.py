@@ -7,13 +7,16 @@ from .bootstrap import (ARTIFACTS, BOOTSTRAP_VERSION, SNAPSHOT_INDEX, artifact_f
                         ensure_openscad, installed_engine, openscad_bootstrap_status,
                         setup_processes, start_openscad_bootstrap, wait_for_openscad)
 from .catalog import (CATALOG, LIBRARIES, LIBRARY_DIR, LIBRARY_DIRS, LIBRARY_REVISION, QUALITY_PROFILES,
-                      SOURCE_REVISION, credit_for, defaults, index_payload, object_spec, source_path, spec_payload)
+                      SOURCE_REVISION, USER_OBJECTS, credit_for, defaults, index_payload, is_user_object,
+                      object_spec, set_user_objects, source_path, spec_payload, user_index_payload)
+from .customizer import parse_customizer
+from . import user_models
 from .errors import BackendError, ErrorCode, ValidationError
 from .mesh import IndexedMesh, index_stl, triangle_count, write_3mf
 from . import mesh_native
 from .runner import (DEVNULL_IN, DEVNULL_OUT, EngineInfo, OpenSCADRunner, RenderResult, backend_args,
                      build_argv, child_env, clean_log,
-                     discover_openscad, encode_define, probe_openscad, program)
+                     discover_openscad, editable_source, encode_define, probe_openscad, program)
 from .validation import validate_parameters
 
 __all__ = [
@@ -21,7 +24,8 @@ __all__ = [
     "LIBRARIES", "LIBRARY_DIR", "LIBRARY_DIRS", "LIBRARY_REVISION", "OpenSCADRunner", "QUALITY_PROFILES",
     "RenderResult", "SOURCE_REVISION", "ValidationError",
     "artifact_for", "backend_args", "build_argv", "cache_root", "child_env", "clean_log", "defaults", "discover_openscad",
-    "DEVNULL_IN", "DEVNULL_OUT", "encode_define", "ensure_openscad", "installed_engine", "index_stl", "index_payload", "object_spec", "openscad_bootstrap_status",
+    "DEVNULL_IN", "DEVNULL_OUT", "editable_source", "encode_define", "ensure_openscad", "installed_engine", "index_stl", "index_payload", "object_spec", "openscad_bootstrap_status",
     "probe_openscad", "program", "setup_processes", "source_path", "spec_payload", "credit_for", "start_openscad_bootstrap", "triangle_count", "validate_parameters",
     "wait_for_openscad", "write_3mf",
+    "USER_OBJECTS", "is_user_object", "parse_customizer", "set_user_objects", "user_index_payload", "user_models",
 ]

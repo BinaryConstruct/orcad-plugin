@@ -31,11 +31,25 @@ LIBRARY_REVISION: str = hashlib.sha256(
     "|".join(f"{name}={spec['revision']}" for name, spec in LIBRARIES.items()).encode()).hexdigest()
 
 
+# Models from the user's own folder (user_models.py), registered by the plugin
+# after each scan. Kept apart from CATALOG so a rescan can replace them wholesale.
+USER_OBJECTS: dict[str, dict[str, Any]] = {}
+
+
+def set_user_objects(objects: dict[str, dict[str, Any]]) -> None:
+    USER_OBJECTS.clear()
+    USER_OBJECTS.update(objects)
+
+
+def is_user_object(name: Any) -> bool:
+    return isinstance(name, str) and name in USER_OBJECTS
+
+
 def object_spec(name: str) -> dict[str, Any]:
-    try:
-        return CATALOG["objects"][name]
-    except (KeyError, TypeError):
-        raise BackendError(ErrorCode.INVALID_OBJECT, f"Unknown object: {name}", {"object": name}) from None
+    spec = (CATALOG["objects"].get(name) or USER_OBJECTS.get(name)) if isinstance(name, str) else None
+    if spec is None:
+        raise BackendError(ErrorCode.INVALID_OBJECT, f"Unknown object: {name}", {"object": name})
+    return spec
 
 
 def parameter_specs(name: str) -> dict[str, dict[str, Any]]:
@@ -47,7 +61,10 @@ def defaults(name: str) -> dict[str, Any]:
 
 
 def source_path(name: str) -> Path:
-    return ROOT / object_spec(name)["source"]
+    spec = object_spec(name)
+    if spec.get("user"):
+        return Path(spec["path"])
+    return ROOT / spec["source"]
 
 
 def credit_for(name: str) -> tuple[str, dict[str, str]] | None:
@@ -94,6 +111,11 @@ def index_payload() -> dict[str, Any]:
         }
         if spec.get("tags"):
             entry["tags"] = list(spec["tags"])
+        # Preset names make a model findable by the sizes it ships with ("M3").
+        keywords = [preset["name"] for preset in spec.get("presets", [])
+                    if isinstance(preset, dict) and isinstance(preset.get("name"), str)]
+        if keywords:
+            entry["keywords"] = keywords
         credited = credit_for(name)
         if credited is not None:
             credit_id, credit = credited
@@ -117,7 +139,17 @@ def spec_payload(name: str) -> dict[str, Any]:
     }
     if spec.get("tags"):
         payload["tags"] = list(spec["tags"])
+    if spec.get("user"):
+        payload.update(user=True, file=spec.get("file", ""))
     credited = credit_for(name)
     if credited is not None:
         payload["credit"] = credited[0]
     return payload
+
+
+def user_index_payload() -> dict[str, dict[str, Any]]:
+    """The model-list entries for the user's own models."""
+    return {name: {"label": spec["label"], "short": spec.get("short", ""), "category": spec["category"],
+                   "description": spec.get("description", ""), "tags": list(spec.get("tags", [])),
+                   "user": True, "file": spec.get("file", "")}
+            for name, spec in USER_OBJECTS.items()}

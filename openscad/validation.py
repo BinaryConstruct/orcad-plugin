@@ -13,7 +13,7 @@ def _check_text(key: str, spec: Mapping[str, Any], value: Any) -> None:
     label = spec.get("label", key)
     if not isinstance(value, str):
         raise ValidationError(f"{label} must be text", key)
-    if not value.strip():
+    if not value.strip() and not spec.get("allow_empty"):
         raise ValidationError(f"{label} cannot be empty", key)
     limit = spec.get("max_length")
     if limit and len(value) > limit:
@@ -33,6 +33,15 @@ def _check_value(key: str, spec: Mapping[str, Any], value: Any) -> None:
         return
     if spec["type"] == "text":
         _check_text(key, spec, value)
+        return
+    if spec["type"] == "vector":
+        size = len(spec["default"])
+        if not isinstance(value, list) or len(value) != size:
+            raise ValidationError(f"{label} must be {size} numbers", key)
+        element = {**spec, "type": spec.get("element", "number")}
+        element.pop("options", None)
+        for item in value:
+            _check_value(key, element, item)
         return
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
         raise ValidationError(f"{label} must be a number", key)

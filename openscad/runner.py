@@ -15,9 +15,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-from .catalog import LIBRARY_REVISION, LIBRARY_SEARCH_PATH, QUALITY_PROFILES, source_path
+from .catalog import LIBRARY_REVISION, LIBRARY_SEARCH_PATH, QUALITY_PROFILES, is_user_object, source_path
 from .errors import BackendError, ErrorCode
 from .mesh import triangle_count
+from .user_models import source_hash
 from .validation import validate_parameters
 
 MIN_VERSION = (2023, 0)
@@ -211,13 +212,16 @@ def encode_define(name: str, value: Any) -> str:
         encoded = str(value)
     elif type(value) is float and math.isfinite(value):
         encoded = format(value, ".15g")
+    elif type(value) is list and 0 < len(value) <= 16 and all(
+            type(item) is int or (type(item) is float and math.isfinite(item)) for item in value):
+        encoded = "[" + ", ".join(str(item) if type(item) is int else format(item, ".15g") for item in value) + "]"
     elif type(value) is str:
         if len(value) > 2000:
             raise ValueError("OpenSCAD -D string values must be short")
         encoded = '"' + value.replace("\\", "\\\\").replace('"', '\\"') \
             .replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t") + '"'
     else:
-        raise ValueError("OpenSCAD -D values must be finite numbers, booleans or strings")
+        raise ValueError("OpenSCAD -D values must be finite numbers, number vectors, booleans or strings")
     return f"{name}={encoded}"
 
 
@@ -259,6 +263,33 @@ def build_argv(executable: str | os.PathLike[str], program: Path, output: Path,
     """
     return [str(executable), "-o", str(output), "--export-format", "binstl",
             *backend_args(version), str(program)]
+
+
+def editable_source(name: str, params: dict[str, Any] | None = None) -> str:
+    """A model's own .scad text with `params` written into it, for the code editor.
+
+    Each parameter's first top-level assignment gets the value instead of its
+    default, so the code reads like the model as configured; one the file never
+    assigns is appended (the last assignment wins in OpenSCAD). Library includes
+    resolve through OPENSCADPATH, so the text renders unchanged in code mode.
+    """
+    checked = validate_parameters(name, params or {})
+    source = source_path(name)
+    try:
+        text = source.read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        raise BackendError(ErrorCode.INVALID_OBJECT, f"The model source is missing: {source.name}",
+                           {"source": str(source)}) from exc
+    missing: list[str] = []
+    for variable, value in checked.items():
+        assignment = re.compile(rf"^([ \t]*){re.escape(variable)}[ \t]*=[^;\n]*;", re.M)
+        encoded = encode_define(variable, value).replace("=", " = ", 1)
+        text, count = assignment.subn(lambda m, e=encoded: f"{m.group(1)}{e};", text, count=1)
+        if not count:
+            missing.append(f"{encoded};")
+    if missing:
+        text = text.rstrip("\n") + "\n\n// values chosen in OrcaCAD\n" + "\n".join(missing) + "\n"
+    return text
 
 
 def program(source: Path | None, defines: dict[str, Any], quality: str) -> str:
@@ -368,7 +399,9 @@ class OpenSCADRunner:
                       timeout: float = 180.0, cancel: Cancel = None) -> RenderResult:
         checked = validate_parameters(name, params)
         source = source_path(name)
-        identity = {"object": name, "params": checked}
+        identity: dict[str, Any] = {"object": name, "params": checked}
+        if is_user_object(name):
+            identity["source"] = source_hash(source)
         return self._render(program(source, checked, quality), quality, identity, timeout, cancel,
                             scrub=(source,))
 

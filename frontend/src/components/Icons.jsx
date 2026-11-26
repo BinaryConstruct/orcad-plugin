@@ -44,6 +44,11 @@ const PATHS = {
   bike: <><circle cx="6.4" cy="16.6" r="3.4" /><circle cx="17.6" cy="16.6" r="3.4" /><path d="M6.4 16.6 10 9.4h4.4l2.6 4.2M10 9.4 8.6 6h2.2" /></>,
   cube: <><path d="M12 2.8 20.3 7.4v9.2L12 21.2l-8.3-4.6V7.4Z" /><path d="M3.7 7.4 12 12l8.3-4.6M12 12v9.2" /></>,
   info: <><circle cx="12" cy="12" r="9" /><path d="M12 11v5.2" /><path d="M12 7.9v.3" /></>,
+  sliders: <><path d="M4 7h9M17 7h3M4 17h3M11 17h9" /><circle cx="15" cy="7" r="2.2" /><circle cx="9" cy="17" r="2.2" /><path d="M4 12h3M11 12h9" /><circle cx="9" cy="12" r=".01" /></>,
+  open: <><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5H9l2 2.5h8.5A1.5 1.5 0 0 1 21 9v1.5" /><path d="M3 6.5V18.5A1.5 1.5 0 0 0 4.5 20h13.2a1.5 1.5 0 0 0 1.4-1l2.4-6.6a1 1 0 0 0-.9-1.4H7.8a1.5 1.5 0 0 0-1.4 1L3.8 19" /></>,
+  save: <><path d="M5 4h11l3 3v12.5a.5.5 0 0 1-.5.5h-13a.5.5 0 0 1-.5-.5v-15A.5.5 0 0 1 5 4Z" /><path d="M8 4v5h7V4M8 20v-6h8v6" /></>,
+  refresh: <><path d="M20 11a8 8 0 0 0-14.6-4.5L4 8.6" /><path d="M4 4v4.6h4.6" /><path d="M4 13a8 8 0 0 0 14.6 4.5l1.4-2.1" /><path d="M20 20v-4.6h-4.6" /></>,
+  chevronDown: <><path d="m6 9 6 6 6-6" /></>,
   sign: <><rect x="3" y="5.5" width="18" height="13" rx="2.5" /><path d="M7 10h10M7 14h6" /></>,
 }
 

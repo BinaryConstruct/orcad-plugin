@@ -75,8 +75,34 @@ export function revision() {
   return INDEX.revision
 }
 
+export const USER_CATEGORY = 'My models'
+
+/** Every category, A-Z, with the user's own models last. */
 export function categories() {
-  return [...new Set(Object.values(INDEX.objects).map((object) => object.category).filter(Boolean))]
+  const names = [...new Set(Object.values(INDEX.objects).map((object) => object.category).filter(Boolean))]
+  return names.filter((name) => name !== USER_CATEGORY).sort((a, b) => a.localeCompare(b))
+    .concat(names.includes(USER_CATEGORY) ? [USER_CATEGORY] : [])
+}
+
+/** Replaces the user's own models (from their models folder) in the index. */
+export function setUserObjects(objects) {
+  for (const [key, meta] of Object.entries(INDEX.objects)) {
+    if (meta.user && !(objects && key in objects)) delete INDEX.objects[key]
+  }
+  for (const [key, meta] of Object.entries(objects || {})) {
+    if (!isObject(meta)) continue
+    const previous = INDEX.objects[key]
+    // a rescan must not drop parameters that already arrived, unless the file changed
+    INDEX.objects[key] = { ...meta, user: true }
+    if (previous?.parameters && previous.file === meta.file && !meta.changed) {
+      INDEX.objects[key].parameters = previous.parameters
+      INDEX.objects[key].presets = previous.presets
+    }
+  }
+}
+
+export function isUserObject(key) {
+  return Boolean(INDEX.objects[key]?.user)
 }
 
 /** The credit an object's card points at, or null for the plugin's own models. */
@@ -116,19 +142,98 @@ function normalize(text) {
   return String(text ?? '').trim().toLowerCase().replace(/\s+/g, ' ')
 }
 
-// Every word an object can be found by: key, label, category, description, tags.
+function tokens(text) {
+  return normalize(text).split(/[^a-z0-9.]+/).map((token) => token.replace(/^\.+|\.+$/g, '')).filter(Boolean)
+}
+
+// How well one query word fits one model: names beat tags and preset names,
+// which beat the category and description. A word has to match the start of a
+// word, and a word of one or two letters a whole word ("pi" finds "Raspberry
+// Pi", not "pin" or "spiral"); words of four or more letters may also match
+// inside a word, at the lowest weight.
+const FIELD_WEIGHTS = [['label', 100], ['tags', 50], ['keywords', 45], ['key', 40], ['category', 30], ['description', 15]]
+
+function fieldTokens(object, key) {
+  return {
+    label: tokens(`${object.label || ''} ${object.short || ''}`),
+    tags: (Array.isArray(object.tags) ? object.tags : []).flatMap(tokens),
+    keywords: (Array.isArray(object.keywords) ? object.keywords : []).flatMap(tokens),
+    key: tokens(String(key).replace(/[_:-]+/g, ' ')),
+    category: tokens(object.category),
+    description: tokens(object.description),
+  }
+}
+
+function wordScore(word, fields) {
+  let best = 0
+  for (const [name, weight] of FIELD_WEIGHTS) {
+    for (const token of fields[name]) {
+      // one- and two-letter words ("pi", "m3") only match a whole word
+      const score = token === word ? weight : word.length > 2 && token.startsWith(word) ? weight * 0.6
+        : word.length >= 4 && token.includes(word) ? weight * 0.15 : 0
+      if (score > best) best = score
+    }
+  }
+  return best
+}
+
+/** A relevance score for `query`, or 0 when the model does not match every word. */
+export function matchScore(object, key, query = '') {
+  if (!object) return 0
+  const words = tokens(query)
+  if (!words.length) return 1
+  const fields = fieldTokens(object, key)
+  let total = 0
+  for (const word of words) {
+    const score = wordScore(word, fields)
+    if (!score) return 0
+    total += score
+  }
+  const label = normalize(object.label)
+  const phrase = normalize(query)
+  if (label === phrase) total += 300
+  else if (label.startsWith(`${phrase} `)) total += 120
+  return total
+}
+
+function inCategory(object, category) {
+  return !normalize(category) || normalize(category) === 'all' || normalize(object.category) === normalize(category)
+}
+
+// Whether a model fits the search words and the category.
 export function objectMatches(object, key, query = '', category = 'all') {
-  if (normalize(category) && normalize(category) !== 'all'
-    && normalize(object.category) !== normalize(category)) return false
-  const words = normalize(query).split(' ').filter(Boolean)
-  if (!words.length) return true
-  const tags = Array.isArray(object.tags) ? object.tags : []
-  const fields = [key, object.label, object.category, object.description, ...tags].map(normalize)
-  return words.every((word) => fields.some((text) => text.includes(word)))
+  return Boolean(object) && inCategory(object, category) && matchScore(object, key, query) > 0
+}
+
+/**
+ * The keys that match, best first. Without a query the given order is kept
+ * (catalog order, or most recent first for the Recent list).
+ */
+export function rankObjects(keys, query = '', category = 'all') {
+  const scored = []
+  keys.forEach((key, index) => {
+    const object = INDEX.objects[key]
+    if (!object || !inCategory(object, category)) return
+    const score = matchScore(object, key, query)
+    if (score > 0) scored.push([key, score, index])
+  })
+  if (tokens(query).length) scored.sort((a, b) => b[1] - a[1] || a[2] - b[2])
+  return scored.map(([key]) => key)
+}
+
+/** How many models each category has for `query` (all categories, zero included). */
+export function categoryCounts(query = '') {
+  const counts = {}
+  for (const name of categories()) counts[name] = 0
+  for (const key of rankObjects(objectKeys(), query)) {
+    const name = INDEX.objects[key].category
+    if (name) counts[name] = (counts[name] || 0) + 1
+  }
+  return counts
 }
 
 export function searchObjects(query = '', category = 'all') {
-  return objectKeys().filter((key) => objectMatches(INDEX.objects[key], key, query, category))
+  return rankObjects(objectKeys(), query, category)
 }
 
 export function resultCounts(query = '', category = 'all') {
@@ -137,10 +242,20 @@ export function resultCounts(query = '', category = 'all') {
 
 // Mirrors the backend rules so an obviously bad value never costs a render.
 export function checkValue(param, value) {
+  if (param.type === 'vector') {
+    const size = Array.isArray(param.default) ? param.default.length : 0
+    if (!Array.isArray(value) || value.length !== size) return `Enter ${size} numbers`
+    const element = { ...param, type: param.element || 'number', options: undefined }
+    for (const item of value) {
+      const problem = checkValue(element, item)
+      if (problem) return problem
+    }
+    return null
+  }
   if (param.type === 'boolean') return typeof value === 'boolean' ? null : 'Must be on or off'
   if (param.type === 'text') {
     if (typeof value !== 'string') return 'Enter text'
-    if (!value.trim()) return 'Enter text'
+    if (!value.trim() && !param.allow_empty) return 'Enter text'
     if (param.max_length && Array.from(value).length > param.max_length) return `Maximum ${param.max_length} characters`
     if (param.max_lines && value.split('\n').length > param.max_lines) return `Maximum ${param.max_lines} lines`
     if (/[\t\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(value)) return 'Remove the control character'
@@ -194,9 +309,13 @@ export function applyPreset(key, values, preset) {
   return next
 }
 
+function sameValue(a, b) {
+  return Array.isArray(a) && Array.isArray(b) ? a.length === b.length && a.every((item, i) => item === b[i]) : a === b
+}
+
 export function presetMatches(values, preset) {
   const entries = Object.entries(preset?.params || {})
-  return entries.length > 0 && entries.every(([name, value]) => values?.[name] === value)
+  return entries.length > 0 && entries.every(([name, value]) => sameValue(values?.[name], value))
 }
 
 export function activePreset(key, values) {

@@ -2,11 +2,17 @@ import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 're
 import { viewportRuntime } from '../viewport.js'
 import { mm } from '../format.js'
 
+// Z is up, always. OrbitControls fixes its orbit axis from camera.up when it is
+// created, so changing camera.up later (as a Y-up top view once did) leaves the
+// orbit and the camera disagreeing: orbiting away from the top then showed the
+// model upside down or rolled. The top view instead looks down from a hair in
+// front of the pole, which keeps +Y pointing up on screen.
+const UP = [0, 0, 1]
 const VIEWS = {
-  iso: { dir: [1, -1.25, 0.95], up: [0, 0, 1] },
-  front: { dir: [0, -1, 0], up: [0, 0, 1] },
-  right: { dir: [1, 0, 0], up: [0, 0, 1] },
-  top: { dir: [0, 0, 1], up: [0, 1, 0] },
+  iso: { dir: [1, -1.25, 0.95] },
+  front: { dir: [0, -1, 0] },
+  right: { dir: [1, 0, 0] },
+  top: { dir: [0, -0.002, 1] },
 }
 const EDGE_LIMIT = 250_000
 
@@ -57,7 +63,7 @@ function drawSoftware(THREE, ctx, width, height, camera, geometry, color, wirefr
 }
 
 // Builds the scene once the three.js runtime has arrived and returns its teardown.
-function mount({ THREE, OrbitControls }, el, { setNote, setMeasure, onCamera }) {
+function mount({ THREE, OrbitControls, MOUSE }, el, { setNote, setMeasure, onCamera }) {
   const {
     BufferAttribute, BufferGeometry, DirectionalLight, EdgesGeometry, GridHelper, Group, HemisphereLight,
     LineBasicMaterial, LineSegments, Matrix4, Mesh, MeshBasicMaterial, MeshStandardMaterial,
@@ -65,7 +71,7 @@ function mount({ THREE, OrbitControls }, el, { setNote, setMeasure, onCamera }) 
   } = THREE
   const scene = new Scene()
   const camera = new PerspectiveCamera(35, 1, 0.1, 20000)
-  camera.up.set(0, 0, 1)
+  camera.up.set(...UP)
   camera.position.set(120, -150, 110)
   let renderer = null
   let ctx = null
@@ -83,7 +89,11 @@ function mount({ THREE, OrbitControls }, el, { setNote, setMeasure, onCamera }) 
   controls.enableDamping = Boolean(renderer)
   controls.dampingFactor = 0.12
   controls.screenSpacePanning = true
-  controls.zoomToCursor = true
+  // Zooming toward the cursor moved the orbit target with every wheel step, so
+  // the model soon swung around empty space. Zoom keeps the target instead.
+  controls.zoomToCursor = false
+  // OrcaSlicer's own 3D view: left rotates, middle and right pan.
+  if (MOUSE) controls.mouseButtons = { LEFT: MOUSE.ROTATE, MIDDLE: MOUSE.PAN, RIGHT: MOUSE.PAN }
 
   const hemi = new HemisphereLight(0xffffff, 0x445066, 1.5)
   const key = new DirectionalLight(0xffffff, 1.6)
@@ -127,10 +137,12 @@ function mount({ THREE, OrbitControls }, el, { setNote, setMeasure, onCamera }) 
     request()
   }
 
+  const plateExtent = () => Math.max(100, Math.ceil(state.radius * 3 / 10) * 10)
   const buildPlate = () => {
     plate.clear()
+    state.plateExtent = plateExtent()
     if (!state.grid) return
-    const extent = Math.max(100, Math.ceil(state.radius * 3 / 10) * 10)
+    const extent = state.plateExtent
     const helper = new GridHelper(extent, extent / 10, state.theme.gridStrong, state.theme.grid)
     helper.rotation.x = Math.PI / 2
     helper.material.transparent = true
@@ -141,13 +153,16 @@ function mount({ THREE, OrbitControls }, el, { setNote, setMeasure, onCamera }) 
   const reportCamera = () => onCamera?.({ position: camera.position.toArray(), target: controls.target.toArray(),
     up: camera.up.toArray() })
 
+  // A saved pose restores position and target only: its `up` may be the Y-up
+  // vector older versions stored after a top view, which is what made the
+  // model come back upside down.
   const setCamera = (saved) => {
-    if (![saved?.position, saved?.target, saved?.up].every((v) => Array.isArray(v) && v.length === 3
-      && v.every((n) => typeof n === 'number' && Number.isFinite(n)))) return
+    if (![saved?.position, saved?.target].every((v) => Array.isArray(v) && v.length === 3
+      && v.every((n) => typeof n === 'number' && Number.isFinite(n)))) return false
     const position = new Vector3(...saved.position), target = new Vector3(...saved.target)
     const distance = position.distanceTo(target)
-    if (distance <= 0) return
-    camera.up.set(...saved.up)
+    if (!(distance > 0)) return false
+    camera.up.set(...UP)
     camera.position.copy(position)
     controls.target.copy(target)
     camera.near = Math.max(0.05, distance / 1000)
@@ -156,6 +171,7 @@ function mount({ THREE, OrbitControls }, el, { setNote, setMeasure, onCamera }) 
     controls.update()
     request()
     reportCamera()
+    return true
   }
 
   const clearMeasure = () => {
@@ -199,12 +215,13 @@ function mount({ THREE, OrbitControls }, el, { setNote, setMeasure, onCamera }) 
   // name=null keeps the current viewing direction and only re-frames.
   const setView = (name, radius = state.radius) => {
     const view = VIEWS[name] || VIEWS.iso
-    const dir = name ? new Vector3(...view.dir).normalize() : camera.position.clone().sub(controls.target).normalize()
+    let dir = name ? new Vector3(...view.dir).normalize() : camera.position.clone().sub(controls.target).normalize()
+    if (!(dir.lengthSq() > 0.5)) dir = new Vector3(...VIEWS.iso.dir).normalize()
     const fovV = camera.fov * Math.PI / 180
     const fovH = 2 * Math.atan(Math.tan(fovV / 2) * camera.aspect)
     const distance = radius / Math.sin(Math.min(fovV, fovH) / 2) * 1.04
     const target = new Vector3(0, 0, state.center ?? 0)
-    if (name) camera.up.set(...view.up)
+    camera.up.set(...UP)
     camera.position.copy(target).addScaledVector(dir, distance)
     controls.target.copy(target)
     camera.near = Math.max(0.05, distance / 1000)
@@ -275,17 +292,17 @@ function mount({ THREE, OrbitControls }, el, { setNote, setMeasure, onCamera }) 
     state.surface = surface
     const size = box.getSize(new Vector3())
     const radius = new Sphere(new Vector3(), size.length() / 2).radius || 10
-    // Re-frame when the model outgrows the view or shrinks to a speck.
-    const reframe = refit || radius > state.framed * 1.02 || radius < state.framed * 0.5
     state.radius = radius
     state.center = size.z / 2
     markers.scale.setScalar(Math.max(1, radius * 0.025))
     clearMeasure()
-    if (reframe) {
+    // The camera only moves when a different model is opened (or Fit is
+    // pressed). Re-framing on every size change reset the zoom and pan while a
+    // slider was being dragged. The plate still grows with the model.
+    if (plateExtent() !== state.plateExtent) buildPlate()
+    if (refit) {
       state.framed = radius
-      buildPlate()
-      if (refit && savedCamera) setCamera(savedCamera)
-      else setView(refit ? 'iso' : null, radius)
+      if (!(savedCamera && setCamera(savedCamera))) setView('iso', radius)
     }
     applyMaterial()
   }
@@ -305,7 +322,9 @@ function mount({ THREE, OrbitControls }, el, { setNote, setMeasure, onCamera }) 
     api: {
       setMesh,
       setView: (name) => setView(name),
-      fit: () => setView('iso'),
+      // Fit re-frames the model from the current direction instead of jumping
+      // back to the isometric view.
+      fit: () => setView(null),
       snapshot: capture,
       clearMeasure,
       options: (next) => {
@@ -337,10 +356,10 @@ function mount({ THREE, OrbitControls }, el, { setNote, setMeasure, onCamera }) 
   }
 }
 
-export const Viewport = forwardRef(function Viewport({ mesh, fitKey, camera, measure, wireframe, edges, grid, dimmed, onCamera }, ref) {
+export const Viewport = forwardRef(function Viewport({ mesh, fitKey, fitToken = 0, camera, measure, wireframe, edges, grid, dimmed, onCamera }, ref) {
   const host = useRef(null)
   const api = useRef(null)
-  const latest = useRef({ mesh: null, fitKey: null, camera: null,
+  const latest = useRef({ mesh: null, fitKey: null, fitToken: 0, camera: null,
     options: { wireframe: false, edges: true, grid: true, measure: false } })
   const [note, setNote] = useState('')
   const [measureText, setMeasureText] = useState('')
@@ -373,12 +392,16 @@ export const Viewport = forwardRef(function Viewport({ mesh, fitKey, camera, mea
 
   useEffect(() => { latest.current.camera = camera }, [camera])
 
+  // A new fitKey is a different model: frame it, from its remembered pose if it
+  // has one. A new fitToken (an example or file loaded into the editor) frames
+  // the next mesh from the isometric view.
   useEffect(() => {
-    const refit = latest.current.fitKey !== fitKey
+    const newModel = latest.current.fitKey !== fitKey
+    const refit = newModel || latest.current.fitToken !== fitToken
     latest.current.mesh = mesh
-    if (mesh) latest.current.fitKey = fitKey
-    api.current?.setMesh(mesh, refit, latest.current.camera)
-  }, [mesh, fitKey])
+    if (mesh) { latest.current.fitKey = fitKey; latest.current.fitToken = fitToken }
+    api.current?.setMesh(mesh, refit, newModel ? latest.current.camera : null)
+  }, [mesh, fitKey, fitToken])
 
   useEffect(() => {
     latest.current.options = { wireframe, edges, grid, measure }
@@ -393,7 +416,7 @@ export const Viewport = forwardRef(function Viewport({ mesh, fitKey, camera, mea
 
   return (
     <div className={`viewport${dimmed ? ' is-dimmed' : ''}`} ref={host} role="img"
-      aria-label="3D model preview. Drag to rotate, right-drag to pan, scroll to zoom.">
+      aria-label="3D model preview. Drag to rotate, right- or middle-drag to pan, scroll to zoom.">
       {/* never render a text node here: React would wipe the imperatively added canvas */}
       {note ? <div className="viewport-note">{note}</div> : null}
       {measure && measureText ? <div className="viewport-measure" role="status">{measureText}</div> : null}
